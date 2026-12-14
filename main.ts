@@ -31,6 +31,7 @@ let cap = 4096;
 while (cap < 262144 && cap * 24 < n) cap <<= 1;
 let mask = cap - 1;
 let table = new Int32Array(cap); // entry id + 1; 0 means empty slot
+let growAt = cap - (cap >> 2); // grow past 75% load, precomputed for inserts
 
 // Distinct-word entries, in first-seen order.
 let ecap = 4096;
@@ -43,6 +44,7 @@ let hashes = new Int32Array(ecap);
 function growTable() {
   cap <<= 1;
   mask = cap - 1;
+  growAt = cap - (cap >> 2);
   table = new Int32Array(cap);
   for (let id = 0; id < size; id++) {
     let idx = hashes[id] & mask;
@@ -92,17 +94,23 @@ while (i < n) {
       counts[id] = 1;
       hashes[id] = h;
       table[idx] = id + 1;
-      if (size * 4 > cap * 3) growTable();
+      if (size > growAt) growTable();
       break;
     }
     const id = v - 1;
-    if (hashes[id] === h && lens[id] === len) {
+    // Hash alone gates the byte comparison (the hash already mixes in len),
+    // saving a lens[] load on every probe. Length is still verified below
+    // before counting, so a crafted hash hit can never false-match: if the
+    // stored word is shorter, the byte loop hits its trailing separator
+    // (or EOF) against a word byte and fails; if it is longer with an equal
+    // prefix, the lens check rejects it and probing continues.
+    if (hashes[id] === h) {
       const s2 = starts[id];
       let eq = true;
       for (let k = 0; k < len; k++) {
         if (buf[s2 + k] !== buf[st + k]) { eq = false; break; }
       }
-      if (eq) {
+      if (eq && lens[id] === len) {
         counts[id]++;
         break;
       }
